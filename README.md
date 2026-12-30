@@ -15,6 +15,7 @@
 Software Universe turns package dependency data from [deps.dev](https://deps.dev/) into an interactive N-body galaxy. Packages become stars, planets, moons, comets, or asteroids, with dependency relationships represented by the generated universe data and package metadata shown in the interface.
 
 ![Software Universe screenshot](banner.png)
+![alt text](public/assets/img12.png)
 
 ## Features
 
@@ -36,6 +37,8 @@ Software Universe turns package dependency data from [deps.dev](https://deps.dev
 ![Celestial bodies](public/assets/img8.png)
 ![Celestial bodies](public/assets/img9.png)
 ![alt text](public/assets/img10.png)
+![alt text](public/assets/img11.png)
+![alt text](public/assets/img13.png)
 
 ## Requirements
 
