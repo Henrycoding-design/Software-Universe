@@ -1,4 +1,6 @@
 import type { CelestialType, Universe, UniverseNode } from "../../shared/universe-types.ts";
+import { loadAiOverview } from "./load_ai_overview.ts";
+import { renderBasicMarkdown } from "./markdown.ts";
 
 const TYPES: readonly CelestialType[] = ["star", "planet", "moon", "asteroid", "comet"];
 
@@ -11,6 +13,8 @@ export class UniverseInterface {
   private readonly timeScale = document.querySelector<HTMLInputElement>("#time-scale")!;
   private readonly timeScaleValue = document.querySelector<HTMLElement>("#time-scale-value")!;
   private readonly panel = document.querySelector<HTMLElement>("#details")!;
+  private readonly searchInput = document.querySelector<HTMLInputElement>("#package-search-input")!;
+  private readonly searchResults = document.querySelector<HTMLElement>("#package-search-results")!;
   private readonly navBackHud = document.querySelector<HTMLButtonElement>("#nav-back-control");
   private lastFrame = performance.now();
   private frames = 0;
@@ -18,6 +22,7 @@ export class UniverseInterface {
   private steps = 0;
   private lastRate = performance.now();
   private paused = false;
+  private overviewRequest = 0;
 
   constructor(
     private readonly universe: Universe,
@@ -44,6 +49,16 @@ export class UniverseInterface {
     });
     this.navBackHud?.addEventListener("click", () => {
       handlers.navigateBack();
+    });
+    this.searchInput.addEventListener("input", () => this.searchPackages(handlers.selectId));
+    this.searchResults.addEventListener("click", (event) => {
+      const target = event.target as HTMLElement;
+      const result = target.closest<HTMLElement>("[data-search-node-id]");
+      const id = result?.dataset.searchNodeId;
+      if (id) {
+        handlers.selectId(id);
+        this.searchResults.replaceChildren();
+      }
     });
     this.panel.addEventListener("click", (event) => {
       const target = event.target as HTMLElement;
@@ -81,6 +96,50 @@ export class UniverseInterface {
   }
 
   addPhysicsSteps(steps: number): void { this.steps += steps; }
+
+  private searchPackages(selectId: (id: string) => void): void {
+    const query = this.searchInput.value.trim();
+    this.searchResults.replaceChildren();
+    if (!query) return;
+
+    const normalizedQuery = normalizeSearchValue(query);
+    const matches = this.universe.nodes
+      .map((node) => ({
+        node,
+        name: normalizeSearchValue(node.name),
+        id: normalizeSearchValue(node.id),
+      }))
+      .filter(({ name, id }) => name.includes(normalizedQuery) || id.includes(normalizedQuery))
+      .sort((left, right) => {
+        const leftExact = left.name === normalizedQuery || left.id === normalizedQuery;
+        const rightExact = right.name === normalizedQuery || right.id === normalizedQuery;
+        if (leftExact !== rightExact) return leftExact ? -1 : 1;
+        const leftStarts = left.name.startsWith(normalizedQuery) || left.id.startsWith(normalizedQuery);
+        const rightStarts = right.name.startsWith(normalizedQuery) || right.id.startsWith(normalizedQuery);
+        return Number(rightStarts) - Number(leftStarts) || left.node.name.localeCompare(right.node.name);
+      })
+      .slice(0, 5);
+
+    for (const match of matches) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "package-search-result";
+      button.dataset.searchNodeId = match.node.id;
+      button.setAttribute("role", "option");
+      button.textContent = `${match.node.name} · ${match.node.ecosystem} · ${match.node.version}`;
+      this.searchResults.append(button);
+    }
+
+    const exactMatch = this.universe.nodes.find((node) => {
+      const name = normalizeSearchValue(node.name);
+      const id = normalizeSearchValue(node.id);
+      return name === normalizedQuery || id === normalizedQuery;
+    });
+    if (exactMatch) {
+      selectId(exactMatch.id);
+      this.searchResults.replaceChildren();
+    }
+  }
 
   showNode(node: UniverseNode, dependents: readonly UniverseNode[]): void {
     if (this.navBackHud) this.navBackHud.style.display = "inline-flex";
@@ -127,9 +186,54 @@ export class UniverseInterface {
 
     this.panel.append(
       header, version, hint, metrics,
+      this.createIntroduction(node),
       relationDropdown("Dependencies", node.dependencies, (id) => this.handlers.selectId(id)),
       relationDropdown("Dependents", dependents.map((dependent) => dependent.id), (id) => this.handlers.selectId(id)),
     );
+  }
+
+  private createIntroduction(node: UniverseNode): HTMLElement {
+    const section = document.createElement("section");
+    const heading = document.createElement("h3");
+    heading.textContent = "Introduction";
+    const status = document.createElement("p");
+    status.className = "muted ai-overview-loading";
+    status.textContent = "Loading package overview…";
+    section.append(heading, status);
+
+    const request = ++this.overviewRequest;
+    void loadAiOverview(`${node.ecosystem}:${node.name}`).then((result) => {
+      if (request !== this.overviewRequest) return;
+      status.remove();
+      const copy = document.createElement("div");
+      copy.className = "ai-overview-copy";
+      copy.append(renderBasicMarkdown(result.model_output.text));
+      section.append(copy);
+
+      const citations = uniqueCitations(result.model_output.annotations);
+      if (citations.length > 0) {
+        const sources = document.createElement("div");
+        sources.className = "ai-overview-sources";
+        const label = document.createElement("span");
+        label.className = "muted";
+        label.textContent = "Sources";
+        sources.append(label);
+        for (const citation of citations) {
+          const link = document.createElement("a");
+          link.href = citation.url!;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = citation.title || citation.url!;
+          sources.append(link);
+        }
+        section.append(sources);
+      }
+    }).catch((error: unknown) => {
+      if (request !== this.overviewRequest) return;
+      status.className = "error";
+      status.textContent = error instanceof Error ? error.message : String(error);
+    });
+    return section;
   }
 
   showEmpty(): void {
@@ -144,6 +248,25 @@ export class UniverseInterface {
     nav.textContent = "Navigate: WASD (move) · Arrow keys (rotate/look around) · Q/E or scroll to zoom · Press Esc to deselect";
     this.panel.append(heading, copy, nav);
   }
+}
+
+function normalizeSearchValue(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function uniqueCitations(annotations: readonly { url?: string; title?: string }[]): Array<{ url: string; title?: string }> {
+  const seen = new Set<string>();
+  const citations: Array<{ url: string; title?: string }> = [];
+  for (const annotation of annotations) {
+    if (!annotation.url || seen.has(annotation.url)) continue;
+    seen.add(annotation.url);
+    citations.push({ url: annotation.url, title: annotation.title });
+  }
+  return citations;
 }
 
 function appendMetric(target: HTMLDListElement, label: string, value: string): void {
