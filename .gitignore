@@ -10,3 +10,6 @@ AGENT*.md
 
 # Dev folder
 dev/*
+
+# API Key test
+tests/model.ts
